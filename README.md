@@ -1,3 +1,9 @@
+## Based on / Основа
+This project is a fork of [ESP32-Scale](https://github.com/holgiw/ESP32-Scale)
+by holgiw (carleaner@gmx.de), licensed under GPL-3.0-only.
+
+My changes: English and Russian web UI, German UI disabled, AP name `Scale-xxxxxx`.
+
 # ESP32-Scale – Waage mit ESP32-C3, HX711 und MQTT
 
 [Deutsch](#deutsch) · [English](#english)
