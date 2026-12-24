@@ -15,6 +15,12 @@ Claude   10/26
   SPDX-License-Identifier: GPL-3.0-only
   Drittsoftware / third-party software (THIRD_PARTY_LICENSES.md):
     arduino-esp32 (LGPL-2.1-or-later), ESP-IDF (Apache-2.0), PubSubClient (MIT, (c) Nicholas O'Leary)
+	
+Based on: https://github.com/holgiw/ESP32-Scale (GPL-3.0-only)
+  Copyright (C) 2026 Alexey Gurin
+  Modified 2026-12: added English/Russian web UI, disabled German UI,
+                    AP SSID prefix "Scale-".
+  SPDX-License-Identifier: GPL-3.0-only
 */
 
 #include <WiFi.h>
@@ -44,24 +50,26 @@ enum { P_WEIGHT, P_RAW, P_STABLE, P_STATE, P_RSSI, P_UPTIME, P_IP, P_VERSION, P_
 // Empfangene Topics / subscribed topics
 enum { C_TARE, C_CAL, C_RESTART, NSUB };
 
-struct TopicDef { const char* key; const char* label; const char* suffix; bool defEn; };
+struct TopicDef { const char* key; const char* suffix; bool defEn; };
 const TopicDef PUB[NPUB] = {
-    {"weight",  "Gewicht",                    "weight",  true},
-    {"raw",     "Rohwert (Counts)",           "raw",     false},
-    {"stable",  "Stabil (true/false)",        "stable",  false},
-    {"state",   "Gesamtstatus (JSON)",        "state",   true},
-    {"rssi",    "WLAN-Signal (dBm)",          "rssi",    true},
-    {"uptime",  "Laufzeit (s)",               "uptime",  false},
-    {"ip",      "IP-Adresse",                 "ip",      true},
-    {"version", "Firmware-Version",           "version", false},
-    {"status",  "Online/Offline (LWT)",       "status",  true},
-    {"hx711",   "HX711-Status (ok/error)",    "hx711",   true}
+    {"weight",  "weight",  true},
+    {"raw",     "raw",     false},
+    {"stable",  "stable",  false},
+    {"state",   "state",   true},
+    {"rssi",    "rssi",    true},
+    {"uptime",  "uptime",  false},
+    {"ip",      "ip",      true},
+    {"version", "version", false},
+    {"status",  "status",  true},
+    {"hx711",   "hx711",   true}
 };
 const TopicDef SUB[NSUB] = {
-    {"tare",    "Tara ausfuehren",                    "cmd/tare",      true},
-    {"cal",     "Kalibrieren (Payload = Gewicht)",    "cmd/calibrate", true},
-    {"restart", "Neustart",                           "cmd/restart",   false}
+    {"tare",    "cmd/tare",      true},
+    {"cal",     "cmd/calibrate", true},
+    {"restart", "cmd/restart",   false}
 };
+
+enum Lang : uint8_t { LANG_EN = 0, LANG_RU = 1 };
 
 // ------------------------------------------------------------------ Konfiguration
 struct Config {
@@ -76,7 +84,36 @@ struct Config {
     double scale, offset;
     float band, minw, maxw;
     String ntp1, ntp2, tz;
+    uint8_t lang;
 } cfg;
+
+inline const char* T(const char* en, const char* ru) {
+    return (cfg.lang == LANG_RU) ? ru : en;
+}
+
+const char* pubLabel(int i) {
+    switch (i) {
+        case P_WEIGHT:  return T("Weight", "Вес");
+        case P_RAW:     return T("Raw value (counts)", "Сырое значение (отсчёты)");
+        case P_STABLE:  return T("Stable (true/false)", "Стабильно (true/false)");
+        case P_STATE:   return T("Overall status (JSON)", "Общий статус (JSON)");
+        case P_RSSI:    return T("WiFi signal (dBm)", "Сигнал WiFi (дБм)");
+        case P_UPTIME:  return T("Uptime (s)", "Время работы (с)");
+        case P_IP:      return T("IP address", "IP-адрес");
+        case P_VERSION: return T("Firmware version", "Версия прошивки");
+        case P_STATUS:  return T("Online/Offline (LWT)", "Онлайн/Оффлайн (LWT)");
+        case P_HX:      return T("HX711 status (ok/error)", "Статус HX711 (ok/error)");
+    }
+    return "";
+}
+const char* subLabel(int i) {
+    switch (i) {
+        case C_TARE:    return T("Run tare", "Выполнить тару");
+        case C_CAL:     return T("Calibrate (payload = weight)", "Калибровать (payload = вес)");
+        case C_RESTART: return T("Restart", "Перезапуск");
+    }
+    return "";
+}
 
 String pLast[NPUB], cLast[NSUB];
 
@@ -248,6 +285,7 @@ void loadConfig() {
     cfg.ntp1 = prefs.getString("ntp1", "pool.ntp.org");
     cfg.ntp2 = prefs.getString("ntp2", "time.google.com");
     cfg.tz = prefs.getString("tz", "CET-1CEST,M3.5.0,M10.5.0/3");
+    cfg.lang = prefs.getUChar("lang", LANG_EN);
     prefs.end();
     if (!validPin(cfg.dout) || !validPin(cfg.sck) || cfg.dout == cfg.sck) { cfg.dout = 3; cfg.sck = 4; }
     if (cfg.gain != 32 && cfg.gain != 64) cfg.gain = 128;
@@ -296,6 +334,7 @@ void saveConfig() {
     prefs.putString("ntp1", cfg.ntp1);
     prefs.putString("ntp2", cfg.ntp2);
     prefs.putString("tz", cfg.tz);
+    prefs.putUChar("lang", cfg.lang);
     prefs.end();
 }
 
@@ -358,11 +397,11 @@ bool isStable() {
 
 unsigned long pendingSince = 0;
 
-void doTare() { tarePending = true; calPending = false; freshCnt = 0; pendingSince = millis(); actionMsg = "Tara laeuft ..."; logLine("[HX711] Tare requested"); }
+void doTare() { tarePending = true; calPending = false; freshCnt = 0; pendingSince = millis(); actionMsg = T("Taring ...", "Тарирование ..."); logLine("[HX711] Tare requested"); }
 void doCal(double w) {
-    if (!(w > 0)) { actionMsg = "FAIL|Das Gewicht muss gr\xC3\xB6\xC3\x9F" "er als 0 sein"; logLine("[HX711] Calibration rejected, weight=" + fmtNum(w, 3)); return; }
+    if (!(w > 0)) { actionMsg = String("FAIL|") + T("Weight must be greater than 0", "Вес должен быть больше 0"); logLine("[HX711] Calibration rejected, weight=" + fmtNum(w, 3)); return; }
     calPending = true; tarePending = false; calWeight = w; freshCnt = 0; pendingSince = millis();
-    actionMsg = "Kalibrierung laeuft ..."; logLine("[HX711] Calibration requested, weight=" + fmtNum(w, 3));
+    actionMsg = T("Calibrating ...", "Калибровка ..."); logLine("[HX711] Calibration requested, weight=" + fmtNum(w, 3));
 }
 
 // Tara/Kalibrierung ohne gueltige Messwerte nach 15 s abbrechen, sonst wuerde sie spaeter unbemerkt ausgefuehrt
@@ -371,7 +410,7 @@ void doCal(double w) {
 void hxPendingTimeout() {
     if ((tarePending || calPending) && millis() - pendingSince > 15000) {
         logLine(String("[HX711] ") + (tarePending ? "Tare" : "Calibration") + " cancelled: no valid readings");
-        actionMsg = String("FAIL|") + (tarePending ? "Tara" : "Kalibrierung") + " abgebrochen: keine g\xC3\xBCltigen Messwerte vom HX711";
+        actionMsg = String("FAIL|") + (tarePending ? T("Tare", "Тарирование") : T("Calibration", "Калибровка")) + T(" cancelled: no valid readings from HX711", " отменено: нет валидных данных от HX711");
         tarePending = false; calPending = false;
     }
 }
@@ -412,16 +451,16 @@ void hxLoop() {
     if ((tarePending || calPending) && freshCnt >= cfg.navg) {
         if (tarePending) {
             cfg.offset = avgRaw; saveCal();
-            actionMsg = "OK|Tara gesetzt (Offset " + fmtNum(cfg.offset, 0) + ")";
+            actionMsg = String("OK|") + T("Tare set (offset ", "Тара установлена (смещение ") + fmtNum(cfg.offset, 0) + ")";
             logLine("[HX711] Tare done, offset=" + fmtNum(cfg.offset, 0));
         } else {
             double d = avgRaw - cfg.offset;
             if (fabs(d) < 100 || calWeight == 0) {
-                actionMsg = "FAIL|Keine Last erkannt oder Gewicht 0 - erst Tara, dann Gewicht auflegen";
+                actionMsg = String("FAIL|") + T("No load detected or weight 0 - tare first, then place weight", "Нагрузка не обнаружена или вес 0 — сначала выполните тару, затем положите груз");
                 logLine("[HX711] Calibration failed, delta=" + fmtNum(d, 0));
             } else {
                 cfg.scale = d / calWeight; saveCal();
-                actionMsg = "OK|Kalibriert (Faktor " + fmtNum(cfg.scale, 4) + " Counts/" + cfg.unit + ")";
+                actionMsg = String("OK|") + T("Calibrated (factor ", "Откалибровано (коэфф. ") + fmtNum(cfg.scale, 4) + " counts/" + cfg.unit + ")";
                 logLine("[HX711] Calibration done, scale=" + fmtNum(cfg.scale, 4));
             }
         }
@@ -444,12 +483,12 @@ String hxDetail() {
     return "nochip";
 }
 String hxHintText() {
-    if (hxDetail() == "nocell") return "HX711 antwortet, liefert aber keinen g&uuml;ltigen Messwert - bitte die W&auml;gezellen an E+, E-, A+, A- pr&uuml;fen.";
-    return "HX711 antwortet nicht - bitte DT (GPIO" + String(cfg.dout) + "), SCK (GPIO" + String(cfg.sck) + "), VCC und GND pr&uuml;fen.";
+    if (hxDetail() == "nocell") return T("HX711 responds but no valid reading - please check the load cells at E+, E-, A+, A-.", "HX711 отвечает, но не выдаёт валидное значение — проверьте тензодатчики на E+, E-, A+, A-.");
+    return String(T("HX711 not responding - please check DT (GPIO", "HX711 не отвечает — проверьте DT (GPIO")) + String(cfg.dout) + "), SCK (GPIO" + String(cfg.sck) + "), VCC, GND.";
 }
 String hxTitleText(const char* label, const String& st) {
     if (st != "bad") return dotText(label, st);
-    return String(label) + (hxDetail() == "nocell" ? ": keine gueltige Waegezelle" : ": nicht gefunden");
+    return String(label) + (hxDetail() == "nocell" ? T(": no valid load cell", ": нет валидного тензодатчика") : T(": not found", ": не найден"));
 }
 String mqState() { if (!cfg.mqHost.length()) return "na"; return mq.connected() ? "ok" : "bad"; }
 String timeState() { return timeValid() ? "ok" : "na"; }
@@ -458,9 +497,9 @@ String timeState() { return timeValid() ? "ok" : "na"; }
 String dotText(const char* label, const String& st) {
     String t = label; t += ": ";
     if (st == "ok") t += "OK";
-    else if (st == "syncing") t += "Synchronisiere";
-    else if (st == "bad") t += "Fehler";
-    else t += "Nicht verfuegbar";
+    else if (st == "syncing") t += T("Synchronizing", "Синхронизация");
+    else if (st == "bad") t += T("Error", "Ошибка");
+    else t += T("Not available", "Недоступно");
     return t;
 }
 
@@ -642,7 +681,7 @@ void onWifiUp() {
 }
 
 void startAP() {
-    String name = "Waage-" + macSuffix();
+    String name = "Scale-" + macSuffix();
     WiFi.mode(WIFI_AP_STA);
     WiFi.softAP(name.c_str());
     apMode = true;
@@ -752,7 +791,7 @@ void rowCheck(const char* label, const char* name, bool on) {
 void formOpen(const char* tab, const char* sect) {
     out("<form method='POST' action='/save'><input type='hidden' name='tab' value='" + String(tab) + "'><input type='hidden' name='sect' value='" + sect + "'>");
 }
-void formClose() { out("<button type='submit'>Speichern</button></form>"); }
+void formClose() { out("<button type='submit'>" + String(T("Save", "Сохранить")) + "</button></form>"); }
 
 void statusSpan(const char* key, const char* label, const String& st, bool present) {
     out("<span class='status' id='status-" + String(key) + "'" + (present ? "" : " hidden") + "><i id='dot-" + key + "' class='dot " + (st == "ok" ? "ok" : st == "syncing" ? "syncing" : st == "na" ? "na" : "") +
@@ -760,18 +799,18 @@ void statusSpan(const char* key, const char* label, const String& st, bool prese
 }
 
 void topbar() {
-    out("<header class='topbar'><div class='brand'><span class='brand-mark'>WAAGE</span><h1><a class='host-link' href='http://" + esc(cfg.host) + ".local/'>" + esc(cfg.host) +
+    out("<header class='topbar'><div class='brand'><span class='brand-mark'>" + String(T("SCALE", "ВЕСЫ")) + "</span><h1><a class='host-link' href='http://" + esc(cfg.host) + ".local/'>" + esc(cfg.host) +
         "</a></h1><span class='ip-hint'><a href='http://" + ipText() + "/'>" + ipText() + "</a></span></div><div class='status-strip'>");
     // Reihenfolge: Messwert, Hardware/Verbindungen, Systemzeit zuletzt / order: reading, hardware/links, system time last
-    out("<span class='status' id='status-weight'" + String(hxConfirmed ? "" : " hidden") + ">Gewicht: <span id='value-weight' class='statval'>" + esc(weightText()) + "</span></span>");
+    out("<span class='status' id='status-weight'" + String(hxConfirmed ? "" : " hidden") + ">" + String(T("Weight: ", "Вес: ")) + "<span id='value-weight' class='statval'>" + esc(weightText()) + "</span></span>");
     statusSpan("hx", "HX711", hxState(), true);
     if (cfg.mqHost.length()) statusSpan("mq", "MQTT", mqState(), mqEver);
-    statusSpan("time", "Zeit", timeState(), true);
-    out("</div><div id='topbar-datetime' class='datetime'>" + dateTimeText() + "</div><span id='topbar-offline-hint' class='offline-hint'>&#9888; Verbindung verloren</span>");
-    out("<a class='refresh-btn' href='/export' title='Einstellungen exportieren'>&#11123;</a>");
-    out("<label class='refresh-btn' title='Einstellungen importieren' style='cursor:pointer'>&#11121;<input type='file' accept='.txt,text/plain' style='display:none' onchange='importSettings(this)'></label>");
-    out("<button type='button' class='reset-btn' onclick=\"if(confirm('Waage jetzt neu starten?')){fetch('/restart',{method:'POST'});setTimeout(function(){location.reload();},5000);}\" title='Neu starten'>&#9211;</button>");
-    out("</header><div id='offline-banner' class='offline-banner'>&#9888; Waage nicht erreichbar (offline) - angezeigt werden die zuletzt bekannten Werte.</div>");
+    statusSpan("time", T("Time", "Время"), timeState(), true);
+    out("</div><div id='topbar-datetime' class='datetime'>" + dateTimeText() + "</div><span id='topbar-offline-hint' class='offline-hint'>&#9888; " + String(T("Connection lost", "Связь потеряна")) + "</span>");
+    out("<a class='refresh-btn' href='/export' title='" + String(T("Export settings", "Экспорт настроек")) + "'>&#11123;</a>");
+    out("<label class='refresh-btn' title='" + String(T("Import settings", "Импорт настроек")) + "' style='cursor:pointer'>&#11121;<input type='file' accept='.txt,text/plain' style='display:none' onchange='importSettings(this)'></label>");
+    out("<button type='button' class='reset-btn' onclick=\"if(confirm('" + String(T("Restart the scale now?", "Перезапустить весы сейчас?")) + "')){fetch('/restart',{method:'POST'});setTimeout(function(){location.reload();},5000);}\" title='" + String(T("Restart", "Перезапуск")) + "'>&#9211;</button>");
+    out("</header><div id='offline-banner' class='offline-banner'>&#9888; " + String(T("Scale not reachable (offline) - showing last known values.", "Весы недоступны (офлайн) — показаны последние известные значения.")) + "</div>");
 }
 
 const char TOPJS[] PROGMEM = R"X(<script>
@@ -786,12 +825,12 @@ window.waageFail=function(){fails++;if(fails>=2)online(false);};
 window.waageOk=function(){fails=0;online(true);};
 window.importSettings=function(inp){
  var f=inp.files[0];if(!f)return;
- if(!confirm('Einstellungen aus "'+f.name+'" importieren?\nBestehende Einstellungen werden ueberschrieben, Passwoerter bleiben unveraendert.')){inp.value='';return;}
+ if(!confirm((window.I18N&&window.I18N.importConfirm?window.I18N.importConfirm:'Import settings from "')+f.name+(window.I18N&&window.I18N.importConfirm2?window.I18N.importConfirm2:'"?\nExisting settings will be overwritten, passwords will remain unchanged.'))){inp.value='';return;}
  var r=new FileReader();
  r.onload=function(){
   fetch('/import',{method:'POST',headers:{'Content-Type':'text/plain'},body:r.result}).then(function(x){return x.text();}).then(function(t){
    alert(t.indexOf('OK|')===0?t.substring(3):t.indexOf('FAIL|')===0?t.substring(5):t);location.reload();
-  }).catch(function(){alert('Import fehlgeschlagen');});
+  }).catch(function(){alert(window.I18N&&window.I18N.importFailed?window.I18N.importFailed:'Import failed');});
   inp.value='';
  };
  r.readAsText(f);
@@ -813,40 +852,45 @@ if(!document.hidden)start();
 </script>)X";
 
 // ------------------------------------------------------------------ Web: Tabs
-const char* TABS[][2] = {
-    {"waage", "Waage"}, {"messung", "Messung"}, {"mqtt", "MQTT senden"}, {"empfang", "MQTT empfangen"},
-    {"wlan", "WLAN"}, {"system", "System"}, {"status", "Status"}, {"log", "Log"}, {"info", "Info"}, {"doku", "Doku"}
+struct TabDef { const char* key; const char* en; const char* ru; };
+const TabDef TABS[] = {
+    {"waage", "Scale", "Весы"}, {"messung", "Measurement", "Измерение"},
+    {"mqtt", "MQTT send", "MQTT отправка"}, {"empfang", "MQTT receive", "MQTT приём"},
+    {"wlan", "WiFi", "WiFi"}, {"system", "System", "Система"},
+    {"status", "Status", "Статус"}, {"log", "Log", "Лог"},
+    {"info", "Info", "Инфо"}, {"doku", "Docs", "Справка"}
 };
 const int NTABS = 10;
+inline const char* tabLabel(int i) { return (cfg.lang == LANG_RU) ? TABS[i].ru : TABS[i].en; }
 
 void panelWaage() {
     out("<div class='tabpanel panel-waage'><div class='card' style='text-align:center'><div id='bigW' class='big'>" + esc(weightText()) + "</div>"
-        "<div><i id='stDot' class='dot " + String(isStable() ? "ok" : "syncing") + "' style='display:inline-block'></i> <span id='stTxt'>" + (isStable() ? "stabil" : "unruhig") + "</span></div>"
+        "<div><i id='stDot' class='dot " + String(isStable() ? "ok" : "syncing") + "' style='display:inline-block'></i> <span id='stTxt'>" + (isStable() ? T("stable", "стабильно") : T("unstable", "нестабильно")) + "</span></div>"
         "<div id='hxHint' class='errbox' style='display:" + String(hxState() == "ok" ? "none" : "block") + "'>" + hxHintText() + "</div>"
-        "<p><small>Rohwert (Mittel): <span id='rawV'>" + fmtNum(avgRaw, 0) + "</span> &middot; Offset: <span id='offV'>" + fmtNum(cfg.offset, 0) +
-        "</span> &middot; Faktor: <span id='scaleV'>" + fmtNum(cfg.scale, 4) + "</span></small></p>"
-        "<button type='button' onclick='act(\"/api/tare\",\"\",\"Tara jetzt ausf\u00fchren? Die Waage muss dabei leer sein.\")'>Tara (Nullstellen)</button></div>");
-    out("<div class='card'><h3>Kalibrieren</h3><p><small>1. Waage leeren und Tara ausf&uuml;hren. 2. Bekanntes Gewicht auflegen, Wert eintragen, Kalibrieren dr&uuml;cken. Der Faktor wird dauerhaft gespeichert.</small></p>"
-        "<div class='grid'><label>Bekanntes Gewicht (" + esc(cfg.unit) + ")</label><input type='text' id='calW' inputmode='decimal' placeholder='z. B. 5.0'></div>"
-        "<div style='text-align:center'><button type='button' data-unit='" + esc(cfg.unit) + "' onclick='calib(this)'>Kalibrieren</button></div>"
+        "<p><small>" + String(T("Raw (avg): ", "Сырое (среднее): ")) + "<span id='rawV'>" + fmtNum(avgRaw, 0) + "</span> &middot; " + String(T("Offset: ", "Смещение: ")) + "<span id='offV'>" + fmtNum(cfg.offset, 0) +
+        "</span> &middot; " + String(T("Factor: ", "Коэфф.: ")) + "<span id='scaleV'>" + fmtNum(cfg.scale, 4) + "</span></small></p>"
+        "<button type='button' onclick='act(\"/api/tare\",\"\",I18N.tareConfirm)'>" + String(T("Tare (zero)", "Тара (ноль)")) + "</button></div>");
+    out("<div class='card'><h3>" + String(T("Calibration", "Калибровка")) + "</h3><p><small>" + String(T("1. Empty the scale and run tare. 2. Place a known weight, enter its value, press Calibrate. The factor is saved permanently.", "1. Опустошите весы и выполните тару. 2. Положите известный груз, введите его значение и нажмите «Калибровать». Коэффициент сохранится навсегда.")) + "</small></p>"
+        "<div class='grid'><label>" + String(T("Known weight (", "Известный вес (")) + esc(cfg.unit) + ")</label><input type='text' id='calW' inputmode='decimal' placeholder='" + String(T("e.g. 5.0", "напр. 5.0")) + "'></div>"
+        "<div style='text-align:center'><button type='button' data-unit='" + esc(cfg.unit) + "' onclick='calib(this)'>" + String(T("Calibrate", "Калибровать")) + "</button></div>"
         "<div id='calRes'></div></div></div>");
 }
 
 void panelMessung() {
-    out("<div class='tabpanel panel-messung'><div class='card'><h3>HX711 / Wägezelle</h3>");
+    out("<div class='tabpanel panel-messung'><div class='card'><h3>" + String(T("HX711 / Load cell", "HX711 / Тензодатчик")) + "</h3>");
     formOpen("messung", "messung");
     out("<div class='grid'>");
     rowText("DOUT (DT) GPIO", "dout", String(cfg.dout), "number", "min='0' max='21'");
     rowText("SCK GPIO", "sck", String(cfg.sck), "number", "min='0' max='21'");
-    out("<label>Verst&auml;rkung (Gain)</label><select name='gain'>");
+    out("<label>" + String(T("Gain", "Усиление (Gain)")) + "</label><select name='gain'>");
     const int gs[3] = {128, 64, 32};
-    for (int i = 0; i < 3; i++) out("<option value='" + String(gs[i]) + "'" + (cfg.gain == gs[i] ? " selected" : "") + ">" + String(gs[i]) + (gs[i] == 32 ? " (Kanal B)" : " (Kanal A)") + "</option>");
+    for (int i = 0; i < 3; i++) out("<option value='" + String(gs[i]) + "'" + (cfg.gain == gs[i] ? " selected" : "") + ">" + String(gs[i]) + (gs[i] == 32 ? String(T(" (channel B)", " (канал B)")) : String(T(" (channel A)", " (канал A)"))) + "</option>");
     out("</select>");
-    rowText("Messwerte mitteln (1-" + String(MAX_RING) + ")", "navg", String(cfg.navg), "number", ("min='1' max='" + String(MAX_RING) + "'").c_str());
-    rowText("Einheit", "unit", cfg.unit, "text", "maxlength='8'");
-    rowText("Nachkommastellen (0-4)", "dec", String(cfg.dec), "number", "min='0' max='4'");
-    rowText("Faktor (Counts je Einheit)", "scale", fmtNum(cfg.scale, 6));
-    rowText("Offset (Counts)", "offset", fmtNum(cfg.offset, 0));
+    rowText(String(T("Averaging (1-", "Усреднение (1-")) + String(MAX_RING) + ")", "navg", String(cfg.navg), "number", ("min='1' max='" + String(MAX_RING) + "'").c_str());
+    rowText(T("Unit", "Единица"), "unit", cfg.unit, "text", "maxlength='8'");
+    rowText(T("Decimals (0-4)", "Знаков после запятой (0-4)"), "dec", String(cfg.dec), "number", "min='0' max='4'");
+    rowText(T("Factor (counts per unit)", "Коэффициент (отсчётов на ед.)"), "scale", fmtNum(cfg.scale, 6));
+    rowText(T("Offset (counts)", "Смещение (отсчёты)"), "offset", fmtNum(cfg.offset, 0));
 
     // Ursprungswerte merken: Faktor und Offset werden nur uebernommen, wenn sie hier wirklich geaendert wurden
     // (Tara/Kalibrierung laufen ohne Seitenwechsel; sonst wuerde ein altes Formular sie ueberschreiben)
@@ -854,98 +898,102 @@ void panelMessung() {
     // (tare/calibration run without a page reload; otherwise an old form would overwrite them)
 
     out("<input type='hidden' name='scale_o' value='" + fmtNum(cfg.scale, 6) + "'><input type='hidden' name='offset_o' value='" + fmtNum(cfg.offset, 0) + "'>");
-    rowText("Stabilit&auml;tsband (Einheit)", "band", fmtNum(cfg.band, 2));
-    rowText("Plausibel von (Einheit)", "minw", fmtNum(cfg.minw, 2));
-    rowText("Plausibel bis (Einheit)", "maxw", fmtNum(cfg.maxw, 2));
-    out("</div><small>Plausibilit&auml;tsbereich: liegt das Gewicht au&szlig;erhalb, wird es nicht per MQTT gesendet. Von = Bis (z. B. 0/0) schaltet die Pr&uuml;fung ab. "
-        "Das Stabilit&auml;tsband legt fest, wie stark die gemittelten Messwerte schwanken d&uuml;rfen, damit &bdquo;stabil&ldquo; gemeldet wird (0 = immer stabil). "
-        "Pin- oder Gain-&Auml;nderungen wirken sofort.</small>");
+    rowText(T("Stability band (unit)", "Полоса стабильности (ед.)"), "band", fmtNum(cfg.band, 2));
+    rowText(T("Plausible from (unit)", "Допустимо от (ед.)"), "minw", fmtNum(cfg.minw, 2));
+    rowText(T("Plausible to (unit)", "Допустимо до (ед.)"), "maxw", fmtNum(cfg.maxw, 2));
+    out("</div><small>" + String(T("Plausibility range: if weight is outside, it is not sent via MQTT. From = To (e.g. 0/0) disables the check. The stability band defines how much averaged readings may vary to be reported as \"stable\" (0 = always stable). Pin or gain changes take effect immediately.", "Диапазон допустимости: если вес вне диапазона, он не отправляется по MQTT. От = До (напр. 0/0) отключает проверку. Полоса стабильности определяет, насколько могут колебаться усреднённые значения, чтобы считаться «стабильными» (0 = всегда стабильно). Изменения пинов или усиления применяются сразу.")) + "</small>");
     formClose();
     out("</div></div>");
 }
 
 void panelMqtt() {
-    out("<div class='tabpanel panel-mqtt'><div class='card' style='max-width:900px'><h3>Broker</h3>");
+    out("<div class='tabpanel panel-mqtt'><div class='card' style='max-width:900px'><h3>" + String(T("Broker", "Брокер")) + "</h3>");
     formOpen("mqtt", "mqtt");
     out("<div class='grid'>");
-    rowText("Broker (leer = MQTT aus)", "mqhost", cfg.mqHost);
-    rowText("Port", "mqport", String(cfg.mqPort), "number", "min='1' max='65535'");
-    rowText("Benutzer", "mquser", cfg.mqUser);
-    out("<label>Passwort</label><input type='password' name='mqpass' value='' autocomplete='new-password' placeholder='" + String(cfg.mqPass.length() ? "(gesetzt)" : "") + "'>");
-    rowText("Client-ID (leer = Hostname)", "mqid", cfg.mqId);
-    rowCheck("Retained senden", "retain", cfg.retain);
-    rowText("Messwerte alle (s, 0 = nur bei &Auml;nderung)", "pubint", String(cfg.pubInt), "number", "min='0' max='65535'");
-    rowText("Zus&auml;tzlich senden bei &Auml;nderung ab", "thr", fmtNum(cfg.thr, 2));
-    rowText("Info-Topics alle (s, 0 = aus)", "infoint", String(cfg.infoInt), "number", "min='0' max='65535'");
-    out("</div><small>Passwort wird nicht angezeigt. Leer lassen, um das aktuelle zu behalten.</small>");
-    out("<h3>Gesendete Topics</h3><table class='tabrow'><tr><th>Senden</th><th>Inhalt</th><th>Topic</th><th>Letzter Wert</th></tr>");
+    rowText(T("Broker (empty = MQTT off)", "Брокер (пусто = MQTT выкл)"), "mqhost", cfg.mqHost);
+    rowText(T("Port", "Порт"), "mqport", String(cfg.mqPort), "number", "min='1' max='65535'");
+    rowText(T("User", "Пользователь"), "mquser", cfg.mqUser);
+    out("<label>" + String(T("Password", "Пароль")) + "</label><input type='password' name='mqpass' value='' autocomplete='new-password' placeholder='" + String(cfg.mqPass.length() ? T("(set)", "(задан)") : "") + "'>");
+    rowText(T("Client ID (empty = hostname)", "Client ID (пусто = hostname)"), "mqid", cfg.mqId);
+    rowCheck(T("Send retained", "Отправлять retained"), "retain", cfg.retain);
+    rowText(T("Publish measurements every (s, 0 = on change only)", "Публиковать измерения каждые (с, 0 = только при изменении)"), "pubint", String(cfg.pubInt), "number", "min='0' max='65535'");
+    rowText(T("Also publish on change of at least", "Также публиковать при изменении от"), "thr", fmtNum(cfg.thr, 2));
+    rowText(T("Info topics every (s, 0 = off)", "Info-топики каждые (с, 0 = выкл)"), "infoint", String(cfg.infoInt), "number", "min='0' max='65535'");
+    out("</div><small>" + String(T("Password is not shown. Leave empty to keep the current one.", "Пароль не отображается. Оставьте пустым, чтобы не менять.")) + "</small>");
+    out("<h3>" + String(T("Published topics", "Топики публикации")) + "</h3><table class='tabrow'><tr><th>" + String(T("Send", "Отпр.")) + "</th><th>" + String(T("Content", "Содержимое")) + "</th><th>Topic</th><th>" + String(T("Last value", "Последнее значение")) + "</th></tr>");
     for (int i = 0; i < NPUB; i++) {
-        out("<tr><td><input type='checkbox' name='pe" + String(i) + "' value='1'" + (cfg.pEn[i] ? " checked" : "") + "></td><td>" + PUB[i].label +
+        out("<tr><td><input type='checkbox' name='pe" + String(i) + "' value='1'" + (cfg.pEn[i] ? " checked" : "") + "></td><td>" + pubLabel(i) +
             "</td><td><input type='text' name='pt" + String(i) + "' value='" + esc(cfg.pTopic[i]) + "'></td><td class='last' title='" + esc(pLast[i]) + "'>" + esc(pLast[i]) + "</td></tr>");
     }
-    out("</table><small>Leeres Topic = Standard <code>home/" + esc(cfg.host) + "/&hellip;</code>.</small>");
+    out("</table><small>" + String(T("Empty topic = default ", "Пустой topic = по умолчанию ")) + "<code>home/" + esc(cfg.host) + "/&hellip;</code>.</small>");
     formClose();
     out("</div></div>");
 }
 
 void panelEmpfang() {
-    out("<div class='tabpanel panel-empfang'><div class='card' style='max-width:900px'><h3>Empfangene Topics (Befehle)</h3>");
+    out("<div class='tabpanel panel-empfang'><div class='card' style='max-width:900px'><h3>" + String(T("Subscribed topics (commands)", "Топики команд (приём)")) + "</h3>");
     formOpen("empfang", "empfang");
-    out("<table class='tabrow'><tr><th>Aktiv</th><th>Befehl</th><th>Topic</th><th>Letzter Wert</th></tr>");
+    out("<table class='tabrow'><tr><th>" + String(T("Active", "Активно")) + "</th><th>" + String(T("Command", "Команда")) + "</th><th>Topic</th><th>" + String(T("Last value", "Последнее значение")) + "</th></tr>");
     for (int i = 0; i < NSUB; i++) {
-        out("<tr><td><input type='checkbox' name='ce" + String(i) + "' value='1'" + (cfg.cEn[i] ? " checked" : "") + "></td><td>" + SUB[i].label +
+        out("<tr><td><input type='checkbox' name='ce" + String(i) + "' value='1'" + (cfg.cEn[i] ? " checked" : "") + "></td><td>" + subLabel(i) +
             "</td><td><input type='text' name='ct" + String(i) + "' value='" + esc(cfg.cTopic[i]) + "'></td><td class='last' title='" + esc(cLast[i]) + "'>" + esc(cLast[i]) + "</td></tr>");
     }
-    out("</table><small>Tara und Neustart reagieren auf jede Nachricht. Kalibrieren erwartet das aufgelegte Gewicht als Zahl (z. B. 500).</small>");
+    out("</table><small>" + String(T("Tare and restart react to any message. Calibrate expects the placed weight as a number (e.g. 500).", "Тара и перезапуск реагируют на любое сообщение. Калибровка ожидает вес груза числом (напр. 500).")) + "</small>");
     formClose();
     out("</div></div>");
 }
 
 void panelWlan() {
-    out("<div class='tabpanel panel-wlan'><div class='card'><h3>WLAN und Hostname</h3>");
+    out("<div class='tabpanel panel-wlan'><div class='card'><h3>" + String(T("WiFi and hostname", "WiFi и имя хоста")) + "</h3>");
     formOpen("wlan", "wlan");
     out("<div class='grid'>");
-    rowText("Hostname", "host", cfg.host, "text", "maxlength='31'");
-    out("</div><small>Name im Netzwerk (http://Hostname.local/, OTA, MQTT-Standardtopics). Erlaubt: a-z, 0-9, Bindestrich. Wirkt erst nach einem Neustart.</small><hr><h3>Gespeicherte Netzwerke</h3>");
+    rowText(T("Hostname", "Имя хоста"), "host", cfg.host, "text", "maxlength='31'");
+    out("</div><small>" + String(T("Network name (http://hostname.local/, OTA, default MQTT topics). Allowed: a-z, 0-9, hyphen. Takes effect after restart.", "Имя в сети (http://hostname.local/, OTA, MQTT-топики по умолчанию). Разрешено: a-z, 0-9, дефис. Применяется после перезапуска.")) + "</small><hr><h3>" + String(T("Saved networks", "Сохранённые сети")) + "</h3>");
     String cur = WiFi.status() == WL_CONNECTED ? WiFi.SSID() : String("");
     for (int i = 0; i < MAX_WLAN; i++) {
         bool filled = cfg.wSsid[i].length() > 0;
         out("<div style='display:flex;gap:6px;align-items:center;flex-wrap:wrap;justify-content:center;'>");
         out("<select class='ssidsel' onchange=\"document.getElementById('ws" + String(i) + "').value=this.value\" style='max-width:180px;width:180px;margin:4px'></select>");
         out("<input name='ws" + String(i) + "' id='ws" + String(i) + "' placeholder='SSID' value='" + esc(cfg.wSsid[i]) + "' style='width:140px;margin:4px'>");
-        out("<input name='wp" + String(i) + "' type='password' placeholder='Passwort' value='' autocomplete='new-password' style='width:140px;margin:4px'>");
-        if (filled && cfg.wSsid[i] == cur) out("<span class='badge'>aktiv verbunden</span>");
+        out("<input name='wp" + String(i) + "' type='password' placeholder='" + String(T("Password", "Пароль")) + "' value='' autocomplete='new-password' style='width:140px;margin:4px'>");
+        if (filled && cfg.wSsid[i] == cur) out("<span class='badge'>" + String(T("connected", "подключено")) + "</span>");
         out("</div>");
         if (!filled) break;
     }
-    out("<p><small>Passwort wird nicht angezeigt. Leer lassen, um das aktuelle zu behalten. SSID leeren = Eintrag l&ouml;schen. Reihenfolge ist frei; beim Start wird das st&auml;rkste bekannte Netz bevorzugt.</small></p>");
-    out("<p><button type='button' onclick='scanNow()' style='width:auto'>Netze neu suchen</button> <small id='scanInfo'></small></p>");
+    out("<p><small>" + String(T("Password is not shown. Leave empty to keep the current one. Clear SSID to delete an entry. Order is free; on boot the strongest known network is preferred.", "Пароль не отображается. Оставьте пустым, чтобы не менять. Очистите SSID, чтобы удалить запись. Порядок произвольный; при старте выбирается самая сильная из известных сетей.")) + "</small></p>");
+    out("<p><button type='button' onclick='scanNow()' style='width:auto'>" + String(T("Scan networks", "Сканировать сети")) + "</button> <small id='scanInfo'></small></p>");
     formClose();
     out("</div></div>");
 }
 
 void panelSystem() {
-    const char* tzv[][2] = {
-        {"CET-1CEST,M3.5.0,M10.5.0/3", "Mitteleuropa (Sommerzeit automatisch)"},
-        {"CEST-2", "Mitteleuropa (feste Sommerzeit)"},
-        {"CET-1", "Mitteleuropa (feste Winterzeit)"},
-        {"GMT0BST,M3.5.0/1,M10.5.0", "Gro&szlig;britannien (Sommerzeit automatisch)"},
-        {"EET-2EEST,M3.5.0/3,M10.5.0/4", "Osteuropa (Sommerzeit automatisch)"},
-        {"UTC0", "UTC"}
+    struct TzOpt { const char* val; const char* en; const char* ru; };
+    const TzOpt tzv[] = {
+        {"CET-1CEST,M3.5.0,M10.5.0/3", "Central Europe (DST automatic)", "Центральная Европа (DST авто)"},
+        {"CEST-2", "Central Europe (fixed summer)", "Центральная Европа (лето фикс.)"},
+        {"CET-1", "Central Europe (fixed winter)", "Центральная Европа (зима фикс.)"},
+        {"GMT0BST,M3.5.0/1,M10.5.0", "United Kingdom (DST automatic)", "Великобритания (DST авто)"},
+        {"EET-2EEST,M3.5.0/3,M10.5.0/4", "Eastern Europe (DST automatic)", "Восточная Европа (DST авто)"},
+        {"MSK-3", "Moscow (UTC+3)", "Москва (UTC+3)"},
+        {"UTC0", "UTC", "UTC"}
     };
-    out("<div class='tabpanel panel-system'><div class='card'><h3>Ger&auml;t &amp; Zeit</h3>");
+    out("<div class='tabpanel panel-system'><div class='card'><h3>" + String(T("Device & time", "Устройство и время")) + "</h3>");
     formOpen("system", "system");
     out("<div class='grid'>");
-    rowText("NTP-Server 1", "ntp1", cfg.ntp1);
-    rowText("NTP-Server 2", "ntp2", cfg.ntp2);
-    out("<label>Zeitzone (Vorlage)</label><select onchange=\"document.getElementById('tzin').value=this.value\">");
-    for (int i = 0; i < 6; i++) out("<option value='" + String(tzv[i][0]) + "'" + (cfg.tz == tzv[i][0] ? " selected" : "") + ">" + tzv[i][1] + "</option>");
+    rowText(T("NTP server 1", "NTP-сервер 1"), "ntp1", cfg.ntp1);
+    rowText(T("NTP server 2", "NTP-сервер 2"), "ntp2", cfg.ntp2);
+    out("<label>" + String(T("Time zone (preset)", "Часовой пояс (шаблон)")) + "</label><select onchange=\"document.getElementById('tzin').value=this.value\">");
+    for (int i = 0; i < 7; i++) out("<option value='" + String(tzv[i].val) + "'" + (cfg.tz == tzv[i].val ? " selected" : "") + ">" + (cfg.lang == LANG_RU ? tzv[i].ru : tzv[i].en) + "</option>");
     out("</select>");
-    out("<label>Zeitzone (POSIX)</label><input type='text' id='tzin' name='tz' value='" + esc(cfg.tz) + "'>");
+    out("<label>" + String(T("Time zone (POSIX)", "Часовой пояс (POSIX)")) + "</label><input type='text' id='tzin' name='tz' value='" + esc(cfg.tz) + "'>");
+    out("<label>" + String(T("Language / Язык", "Language / Язык")) + "</label><select name='lang'>"
+        "<option value='en'" + String(cfg.lang == LANG_EN ? " selected" : "") + ">English</option>"
+        "<option value='ru'" + String(cfg.lang == LANG_RU ? " selected" : "") + ">Русский</option>"
+        "</select>");
     out("</div>");
     formClose();
-    out("<hr><form method='POST' action='/factory' onsubmit=\"return confirm('ALLE Einstellungen l&ouml;schen?') && confirm('Wirklich sicher? Das kann nicht r&uuml;ckg&auml;ngig gemacht werden.');\">"
-        "<button type='submit' class='danger'>Werkseinstellungen</button></form>");
+    out("<hr><form method='POST' action='/factory' onsubmit=\"return confirm('" + String(T("DELETE ALL settings?", "УДАЛИТЬ ВСЕ настройки?")) + "') && confirm('" + String(T("Really sure? This cannot be undone.", "Точно уверены? Это нельзя отменить.")) + "');\">"
+        "<button type='submit' class='danger'>" + String(T("Factory reset", "Сброс к заводским")) + "</button></form>");
     out("</div></div>");
 }
 
@@ -953,27 +1001,27 @@ void stLine(const String& k, const String& v) { out(esc(k) + ": " + esc(v) + "\n
 
 void panelStatus() {
     out("<div class='tabpanel panel-status'><pre class='mono'>");
-    stLine("HX711 Status", hxState() + (hxConfirmed ? "" : " (not confirmed)"));
+    stLine(T("HX711 Status", "Статус HX711"), hxState() + (hxConfirmed ? "" : T(" (not confirmed)", " (не подтверждён)")));
     stLine("HX711 Reads", String(hxReads));
     stLine("HX711 Errors", String(hxErrors));
     stLine("HX711 Stuck-Low Count", String(hxStuck));
     stLine("HX711 Chip Reads", String(hxChipReads));
     stLine("HX711 Saturated Reads", String(hxSatReads));
-    stLine("HX711 Detail", hxDetail());
-    stLine("HX711 DOUT Level", digitalRead(cfg.dout) ? "HIGH (idle or not connected)" : "LOW (data ready or stuck low)");
+    stLine(T("HX711 Detail", "Детали HX711"), hxDetail());
+    stLine(T("HX711 DOUT Level", "Уровень HX711 DOUT"), digitalRead(cfg.dout) ? T("HIGH (idle or not connected)", "HIGH (ожидание или не подключён)") : T("LOW (data ready or stuck low)", "LOW (данные готовы или залипание)"));
     stLine("HX711 Last Raw", String(lastRaw));
     stLine("HX711 Average Raw", fmtNum(avgRaw, 1));
     stLine("HX711 Window Min/Max", String(winMin) + " / " + String(winMax));
     stLine("Calibration Offset", fmtNum(cfg.offset, 1));
     stLine("Calibration Scale", fmtNum(cfg.scale, 6));
-    stLine("Weight", weightText());
-    stLine("Stable", isStable() ? "yes" : "no");
-    stLine("WiFi Status", WiFi.status() == WL_CONNECTED ? "connected" : (apMode ? "access point" : "disconnected"));
+    stLine(T("Weight", "Вес"), weightText());
+    stLine(T("Stable", "Стабильно"), isStable() ? T("yes", "да") : T("no", "нет"));
+    stLine(T("WiFi Status", "Статус WiFi"), WiFi.status() == WL_CONNECTED ? T("connected", "подключено") : (apMode ? T("access point", "точка доступа") : T("disconnected", "отключено")));
     stLine("WiFi SSID", WiFi.SSID());
     stLine("WiFi RSSI", String(WiFi.RSSI()) + " dBm");
     stLine("WiFi IP", ipText());
-    stLine("MQTT Status", cfg.mqHost.length() ? (mq.connected() ? "connected" : "disconnected (rc=" + String(mq.state()) + ")") : "not configured");
-    stLine("Time Status", timeValid() ? dateTimeText() : "not synced");
+    stLine(T("MQTT Status", "Статус MQTT"), cfg.mqHost.length() ? (mq.connected() ? T("connected", "подключено") : String(T("disconnected (rc=", "отключено (rc=")) + String(mq.state()) + ")") : T("not configured", "не настроен"));
+    stLine(T("Time Status", "Статус времени"), timeValid() ? dateTimeText() : T("not synced", "не синхронизировано"));
     stLine("Uptime", String(millis() / 1000) + " s");
     stLine("Free Heap", String(ESP.getFreeHeap()) + " bytes");
     stLine("Min Free Heap", String(ESP.getMinFreeHeap()) + " bytes");
@@ -982,10 +1030,10 @@ void panelStatus() {
 
 void panelLog() {
     out("<div class='tabpanel panel-log'><div style='display:flex;align-items:center;gap:14px;flex-wrap:wrap;justify-content:center'>"
-        "<label style='display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;'><input type='checkbox' id='logAuto' style='width:auto;margin:0;'>Auto-Aktualisierung (10 s)</label>"
-        "<button type='button' id='logNow' style='background:var(--panel);border:1px solid var(--panel-border);color:var(--text);border-radius:.4rem;padding:4px 12px;font-size:.8rem;width:auto;margin:0'>Jetzt aktualisieren</button>"
-        "<span id='logErr' class='offline-hint'>&#9888; Aktualisierung fehlgeschlagen</span></div>"
-        "<pre id='logContent' class='mono' style='height:400px;overflow-y:auto;'>Loading&hellip;</pre></div>");
+        "<label style='display:flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer;'><input type='checkbox' id='logAuto' style='width:auto;margin:0;'>" + String(T("Auto-refresh (10 s)", "Автообновление (10 с)")) + "</label>"
+        "<button type='button' id='logNow' style='background:var(--panel);border:1px solid var(--panel-border);color:var(--text);border-radius:.4rem;padding:4px 12px;font-size:.8rem;width:auto;margin:0'>" + String(T("Refresh now", "Обновить сейчас")) + "</button>"
+        "<span id='logErr' class='offline-hint'>&#9888; " + String(T("Refresh failed", "Ошибка обновления")) + "</span></div>"
+        "<pre id='logContent' class='mono' style='height:400px;overflow-y:auto;'>" + String(T("Loading&hellip;", "Загрузка&hellip;")) + "</pre></div>");
 }
 
 void panelInfo() {
@@ -1003,7 +1051,7 @@ void panelInfo() {
     stLine("Sketch Size", String(ESP.getSketchSize() / 1024) + " KB");
     stLine("Firmware Version", String(FW_VERSION));
     stLine("Firmware Build", fwVersion());
-    stLine("License", "GPL-3.0-only (details in the Doku tab)");
+    stLine(T("License", "Лицензия"), T("GPL-3.0-only (details in the Docs tab)", "GPL-3.0-only (подробности на вкладке «Справка»)"));
     stLine("Compiled", String(__DATE__) + " " + __TIME__);
     stLine("Reset Reason", String((int)esp_reset_reason()));
     stLine("OTA", "ArduinoOTA, host " + cfg.host + ", no password");
@@ -1014,14 +1062,14 @@ void panelInfo() {
 
 void panelDoku() {
     out("<div class='tabpanel panel-doku'><div class='card'>"
-        "<h3>Waage</h3><p>Live-Gewicht, Tara und Kalibrierung. Tara setzt den aktuellen Wert auf 0. Zum Kalibrieren ein bekanntes Gewicht auflegen und dessen Wert eintragen.</p>"
-        "<h3>Messung</h3><p>Pins, Verst&auml;rkung, Mittelung, Einheit, Nachkommastellen, Faktor/Offset (manuell &auml;nderbar), Stabilit&auml;tsband und Plausibilit&auml;tsbereich.</p>"
-        "<h3>MQTT senden</h3><p>Broker-Zugang, Sendeintervall, Sofort-Senden bei &Auml;nderung und alle Topics. Jedes Topic ist einzeln abschaltbar und frei benennbar; die Spalte &bdquo;Letzter Wert&ldquo; zeigt, was zuletzt gesendet wurde. Der Broker l&auml;sst sich auch per API setzen, ohne das Formular: <code>curl -d \"broker=192.168.1.10&amp;port=1883\" http://&lt;IP&gt;/api/mqtt</code> (GET liefert Broker, Port und Verbindungsstatus).</p>"
-        "<h3>MQTT empfangen</h3><p>Befehls-Topics f&uuml;r Tara, Kalibrieren und Neustart.</p>"
-        "<h3>WLAN</h3><p>Hostname und bis zu " + String(MAX_WLAN) + " Netzwerke. Ohne Verbindung startet das Ger&auml;t den Zugangspunkt &bdquo;Waage-xxxxxx&ldquo; (Adresse 192.168.4.1).</p>"
-        "<h3>System</h3><p>NTP-Server und Zeitzone. Werkseinstellungen l&ouml;schen alle Einstellungen.</p>"
-        "<h3>Status / Log / Info</h3><p>Nur lesend, f&uuml;r Diagnose. Das Log liegt nur im Arbeitsspeicher und ist nach einem Neustart leer. Firmware-Update per Arduino-OTA (Hostname, kein Passwort).</p>"
-        "<h3>Export / Import</h3><p>Die Pfeile oben rechts speichern alle Einstellungen ohne Passw&ouml;rter als Textdatei und lesen sie wieder ein. Faktor und Offset der Kalibrierung sind enthalten.</p>"
+        "<h3>" + String(T("Scale", "Весы")) + "</h3><p>" + String(T("Live weight, tare and calibration. Tare sets the current value to 0. To calibrate, place a known weight and enter its value.", "Живой вес, тара и калибровка. Тара обнуляет текущее значение. Для калибровки положите известный груз и введите его вес.")) + "</p>"
+        "<h3>" + String(T("Measurement", "Измерение")) + "</h3><p>" + String(T("Pins, gain, averaging, unit, decimals, factor/offset (manually adjustable), stability band and plausibility range.", "Пины, усиление, усреднение, единицы, знаки после запятой, коэффициент/смещение (можно менять вручную), полоса стабильности и диапазон допустимости.")) + "</p>"
+        "<h3>" + String(T("MQTT send", "MQTT отправка")) + "</h3><p>" + String(T("Broker settings, publish interval, send-on-change and all topics. Each topic can be disabled and renamed; the \"Last value\" column shows what was sent last. The broker can also be set via API without the form: ", "Настройки брокера, интервал публикации, отправка при изменении и все топики. Каждый топик можно отключить и переименовать; колонка «Последнее значение» показывает, что было отправлено. Брокер можно задать и через API без формы: ")) + "<code>curl -d \"broker=192.168.1.10&amp;port=1883\" http://&lt;IP&gt;/api/mqtt</code>" + String(T(" (GET returns broker, port and connection status).", " (GET возвращает брокер, порт и статус подключения).")) + "</p>"
+        "<h3>" + String(T("MQTT receive", "MQTT приём")) + "</h3><p>" + String(T("Command topics for tare, calibration and restart.", "Командные топики для тары, калибровки и перезапуска.")) + "</p>"
+        "<h3>WiFi</h3><p>" + String(T("Hostname and up to ", "Имя хоста и до ")) + String(MAX_WLAN) + String(T(" networks. Without a connection the device starts access point &ldquo;Scale-xxxxxx&rdquo; (address 192.168.4.1).", " сетей. Без подключения устройство поднимет точку доступа &ldquo;Scale-xxxxxx&rdquo; (адрес 192.168.4.1).")) + "</p>"
+        "<h3>" + String(T("System", "Система")) + "</h3><p>" + String(T("NTP servers, time zone and language. Factory reset erases all settings.", "NTP-серверы, часовой пояс и язык. Сброс к заводским удаляет все настройки.")) + "</p>"
+        "<h3>" + String(T("Status / Log / Info", "Статус / Лог / Инфо")) + "</h3><p>" + String(T("Read-only, for diagnostics. The log is in RAM only and is empty after restart. Firmware update via Arduino-OTA (hostname, no password).", "Только чтение, для диагностики. Лог хранится только в ОЗУ и очищается после перезапуска. Обновление прошивки через Arduino-OTA (имя хоста, без пароля).")) + "</p>"
+        "<h3>" + String(T("Export / Import", "Экспорт / Импорт")) + "</h3><p>" + String(T("The arrows in the top right save all settings (without passwords) as a text file and load them back. Calibration factor and offset are included.", "Стрелки справа вверху сохраняют все настройки (без паролей) в текстовый файл и загружают их обратно. Коэффициент и смещение калибровки включены.")) + "</p>"
         "</div>");
 
     // Verkabelungsbild: die GPIO-Nummern im Bild sind die eingestellten Pins.
@@ -1030,22 +1078,21 @@ void panelDoku() {
     String svg = FPSTR(WIRING_SVG);
     svg.replace("GPIO 3 (DT)", "GPIO " + String(cfg.dout) + " (DT)");
     svg.replace("GPIO 4 (SCK)", "GPIO " + String(cfg.sck) + " (SCK)");
-    out("<div class='card' style='max-width:900px'><h3>Verkabelung</h3><p>Anschl&uuml;sse von ESP32-C3, HX711 und den vier W&auml;gezellen. Die GPIO-Nummern im Bild sind die im Tab &bdquo;Messung&ldquo; eingestellten Pins.</p>");
+    out("<div class='card' style='max-width:900px'><h3>" + String(T("Wiring", "Подключение")) + "</h3><p>" + String(T("Connections of ESP32-C3, HX711 and the four load cells. The GPIO numbers in the picture are the pins configured in the Measurement tab.", "Подключение ESP32-C3, HX711 и четырёх тензодатчиков. Номера GPIO на схеме — это пины, заданные на вкладке «Измерение».")) + "</p>");
     out("<div style='background:#fff;border-radius:8px;padding:6px;overflow-x:auto'>" + svg + "</div></div>");
 
-    // Lizenz und Software von Dritten (Inhalt wie THIRD_PARTY_LICENSES.md im Quelltext)
     // License and third-party software (content as THIRD_PARTY_LICENSES.md in the source)
 
-    out("<div class='card' style='max-width:900px'><h3>Lizenz</h3>"
-        "<p>Die Waage-Firmware steht unter der <b>GNU General Public License v3.0</b>. Quelltext, Lizenztext und fertige Builds gibt es auf "
-        "<a href='https://github.com/holgiw/ESP32-Scale' target='_blank' rel='noopener'>github.com/holgiw/ESP32-Scale</a>. "
-        "Ver&auml;nderte Versionen d&uuml;rfen nur zusammen mit dem Quelltext und unter derselben Lizenz weitergegeben werden.</p>"
-        "<h3>Software von Dritten</h3><p>Die Firmware enth&auml;lt Teile der folgenden Software. Die Lizenztexte stehen in <code>THIRD_PARTY_LICENSES.md</code> im Quelltext.</p>"
-        "<table><tr><th>Software</th><th>Lizenz</th><th>Verwendung</th></tr>"
-        "<tr><td>arduino-esp32 (WiFi, WebServer, ArduinoOTA, Preferences, ESPmDNS)</td><td>LGPL-2.1 oder neuer</td><td>Arduino-Core</td></tr>"
-        "<tr><td>ESP-IDF (FreeRTOS, lwIP und weitere Komponenten)</td><td>Apache-2.0, teils MIT/BSD</td><td>Grundlage des Cores</td></tr>"
-        "<tr><td>PubSubClient, &copy; Nicholas O'Leary</td><td>MIT</td><td>MQTT-Client</td></tr></table>"
-        "<p><small>Weboberfl&auml;che, Verkabelungsplan und HX711-Treiber sind eigener Code ohne externe Bibliotheken, Schriften oder Bilder.</small></p></div></div>");
+    out("<div class='card' style='max-width:900px'><h3>" + String(T("License", "Лицензия")) + "</h3>"
+        "<p>" + String(T("The scale firmware is licensed under the <b>GNU General Public License v3.0</b>. Source code, license text and ready builds are available at ", "Прошивка весов распространяется под лицензией <b>GNU General Public License v3.0</b>. Исходный код, текст лицензии и готовые сборки доступны на ")) +
+        "<a href='https://github.com/holgiw/ESP32-Scale' target='_blank' rel='noopener'>github.com/holgiw/ESP32-Scale</a>. " +
+        String(T("Modified versions may only be distributed together with the source code and under the same license.", "Модифицированные версии можно распространять только вместе с исходным кодом и под той же лицензией.")) + "</p>"
+        "<h3>" + String(T("Third-party software", "Стороннее ПО")) + "</h3><p>" + String(T("The firmware includes parts of the following software. License texts are in <code>THIRD_PARTY_LICENSES.md</code> in the source.", "Прошивка включает части следующего ПО. Тексты лицензий находятся в <code>THIRD_PARTY_LICENSES.md</code> в исходниках.")) + "</p>"
+        "<table><tr><th>" + String(T("Software", "ПО")) + "</th><th>" + String(T("License", "Лицензия")) + "</th><th>" + String(T("Use", "Использование")) + "</th></tr>"
+        "<tr><td>arduino-esp32 (WiFi, WebServer, ArduinoOTA, Preferences, ESPmDNS)</td><td>LGPL-2.1+</td><td>Arduino core</td></tr>"
+        "<tr><td>ESP-IDF (FreeRTOS, lwIP and other components)</td><td>Apache-2.0 / MIT / BSD</td><td>Core foundation</td></tr>"
+        "<tr><td>PubSubClient, &copy; Nicholas O'Leary</td><td>MIT</td><td>MQTT client</td></tr></table>"
+        "<p><small>" + String(T("Web UI, wiring diagram and HX711 driver are original code without external libraries, fonts or images.", "Веб-интерфейс, схема подключения и драйвер HX711 — собственный код без внешних библиотек, шрифтов или изображений.")) + "</small></p></div></div>");
 }
 
 const char TABJS[] PROGMEM = R"X(<script>
@@ -1059,7 +1106,7 @@ var noteT=null;
 function showNote(ok,text){var b=document.getElementById('calRes');b.innerHTML='<div class="'+(ok?'okbox':'errbox')+'">'+(ok?'&#10004; ':'&#10008; ')+String(text).replace(/&/g,'&amp;').replace(/</g,'&lt;')+'</div>';if(noteT){clearTimeout(noteT);noteT=null;}if(ok)noteT=setTimeout(function(){b.innerHTML='';},5000);}
 window.calib=function(btn){
  var v=document.getElementById('calW').value;
- act('/api/calibrate','w='+encodeURIComponent(v),'Mit '+v+' '+btn.getAttribute('data-unit')+' kalibrieren?\nDas Gewicht muss jetzt auf der Waage liegen. Die bisherige Kalibrierung wird überschrieben.');
+ act('/api/calibrate','w='+encodeURIComponent(v),(window.I18N.calConfirm1||'Calibrate with ')+v+' '+btn.getAttribute('data-unit')+(window.I18N.calConfirm2||'?'));
 };
 window.act=function(url,body,question){
  if(question&&!confirm(question))return;
@@ -1080,7 +1127,7 @@ function pollW(force){
   document.getElementById('offV').textContent=s.offset;
   document.getElementById('scaleV').textContent=s.scale;
   var d=document.getElementById('stDot');d.classList.toggle('ok',s.stable);d.classList.toggle('syncing',!s.stable);
-  document.getElementById('stTxt').textContent=s.stable?'stabil':'unruhig';
+  document.getElementById('stTxt').textContent=s.stable?(window.I18N.stable||'stable'):(window.I18N.unstable||'unstable');
   var hh=document.getElementById('hxHint');hh.style.display=(s.hx==='ok')?'none':'block';if(s.hxHint)hh.innerHTML=s.hxHint;
   if(window._seenMsg===undefined){window._seenMsg=true;window._lastMsg=s.msg;}
   if(s.msg&&s.msg!==window._lastMsg&&(s.msg.indexOf('OK|')===0||s.msg.indexOf('FAIL|')===0)){
@@ -1092,10 +1139,10 @@ setInterval(pollW,1000);
 // WLAN-Scan / WiFi scan
 function fillScan(list){
  document.querySelectorAll('.ssidsel').forEach(function(sel){
-  sel.innerHTML='<option value="">-- Netz w&auml;hlen --</option>';
+  sel.innerHTML='<option value="">'+(window.I18N.chooseNet||'-- Select network --')+'</option>';
   list.forEach(function(n){var o=document.createElement('option');o.value=n.ssid;o.textContent=n.ssid+' ('+n.rssi+' dBm) '+(n.open?'🔓':'🔒');sel.appendChild(o);});
  });
- var i=document.getElementById('scanInfo');if(i)i.textContent=list.length+' Netze gefunden';
+ var i=document.getElementById('scanInfo');if(i)i.textContent=list.length+(window.I18N.netsFound||' networks found');
 }
 function loadScan(){fetch('/api/scan').then(function(r){return r.json();}).then(function(d){if(d.scanning){setTimeout(loadScan,2000);}else fillScan(d.list);}).catch(function(){});}
 window.scanNow=function(){fetch('/api/scan?start=1').then(function(){setTimeout(loadScan,2500);});};
@@ -1119,27 +1166,34 @@ void handleRoot() {
     server.setContentLength(CONTENT_LENGTH_UNKNOWN);
     server.send(200, "text/html", "");
     pg = "";
-    out("<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>Waage " + esc(cfg.host) + "</title><style>");
+    out("<!DOCTYPE html><html><head><meta charset='utf-8'><meta name='viewport' content='width=device-width,initial-scale=1'><title>" + String(T("Scale ", "Весы ")) + esc(cfg.host) + "</title><style>");
     out(FPSTR(CSS));
     for (int i = 0; i < NTABS; i++) {
-        out(String("#tab-") + TABS[i][0] + ":checked ~ .tabnav label[for='tab-" + TABS[i][0] + "']{background:var(--accent);color:#1a1200;border-color:var(--accent);}");
-        out(String("#tab-") + TABS[i][0] + ":checked ~ .panel-" + TABS[i][0] + "{display:block;}");
+        out(String("#tab-") + TABS[i].key + ":checked ~ .tabnav label[for='tab-" + TABS[i].key + "']{background:var(--accent);color:#1a1200;border-color:var(--accent);}");
+        out(String("#tab-") + TABS[i].key + ":checked ~ .panel-" + TABS[i].key + "{display:block;}");
     }
     out("</style></head><body>");
     topbar();
-    out("<noscript><p class='errbox'>JavaScript wird f&uuml;r Teile dieser Seite ben&ouml;tigt.</p></noscript><main>");
+    out("<noscript><p class='errbox'>" + String(T("JavaScript is required for parts of this page.", "Для работы части этой страницы нужен JavaScript.")) + "</p></noscript><main>");
     if (server.hasArg("msg")) {
         String m = server.arg("msg");
-        String t = m == "saved" ? "Gespeichert" : m == "restart" ? "Gespeichert - Neustart n&ouml;tig (Hostname)" : "";
+        String t = m == "saved" ? String(T("Saved", "Сохранено")) : m == "restart" ? String(T("Saved - restart required (hostname)", "Сохранено — требуется перезапуск (имя хоста)")) : "";
         if (t.length()) out("<div id='flash' class='okbox'>&#10004; " + t + "</div>");
     }
-    for (int i = 0; i < NTABS; i++) out(String("<input type='radio' name='tabs' id='tab-") + TABS[i][0] + "' class='tabctrl'" + (i == 0 ? " checked" : "") + ">");
+    for (int i = 0; i < NTABS; i++) out(String("<input type='radio' name='tabs' id='tab-") + TABS[i].key + "' class='tabctrl'" + (i == 0 ? " checked" : "") + ">");
     out("<div class='tabnav'>");
-    for (int i = 0; i < NTABS; i++) out(String("<label for='tab-") + TABS[i][0] + "'>" + TABS[i][1] + "</label>");
+    for (int i = 0; i < NTABS; i++) out(String("<label for='tab-") + TABS[i].key + "'>" + tabLabel(i) + "</label>");
     out("</div>");
     panelWaage(); panelMessung(); panelMqtt(); panelEmpfang(); panelWlan(); panelSystem();
     panelStatus(); panelLog(); panelInfo(); panelDoku();
     out("</main>");
+    out("<script>window.I18N={"
+        "stable:'" + String(T("stable","стабильно")) + "',unstable:'" + String(T("unstable","нестабильно")) + "',"
+        "tareConfirm:'" + String(T("Run tare now? The scale must be empty.", "Выполнить тару сейчас? Весы должны быть пустыми.")) + "',"
+        "calConfirm1:'" + String(T("Calibrate with ", "Калибровать с ")) + "',calConfirm2:'" + String(T("?\\nThe weight must be on the scale now. The previous calibration will be overwritten.", "?\\nГруз должен сейчас лежать на весах. Предыдущая калибровка будет перезаписана.")) + "',"
+        "netsFound:'" + String(T(" networks found", " сетей найдено")) + "',chooseNet:'" + String(T("-- Select network --", "-- Выберите сеть --")) + "',"
+        "importConfirm:'" + String(T("Import settings from \\\"", "Импортировать настройки из \\\"")) + "',importConfirm2:'" + String(T("\\\"?\\nExisting settings will be overwritten, passwords will remain unchanged.", "\\\"?\\nСуществующие настройки будут перезаписаны, пароли останутся без изменений.")) + "',"
+        "importFailed:'" + String(T("Import failed", "Ошибка импорта")) + "'};</script>");
     out(FPSTR(TOPJS));
     out(FPSTR(TABJS));
     out("</body></html>");
@@ -1184,7 +1238,7 @@ bool originOk() {
     String h = server.hostHeader();
     return o == "http://" + h || o == "https://" + h;
 }
-#define NEED_SAME_ORIGIN() if (!originOk()) { server.send(403, "text/plain", "FAIL|Anfrage von fremder Seite abgelehnt"); return; }
+#define NEED_SAME_ORIGIN() if (!originOk()) { server.send(403, "text/plain", String("FAIL|") + T("Request from foreign origin rejected", "Запрос с чужого сайта отклонён")); return; }
 
 void handleSave() {
     NEED_SAME_ORIGIN()
@@ -1245,6 +1299,8 @@ void handleSave() {
         cfg.ntp1 = server.arg("ntp1"); cfg.ntp1.trim(); if (!cfg.ntp1.length()) cfg.ntp1 = "pool.ntp.org";
         cfg.ntp2 = server.arg("ntp2"); cfg.ntp2.trim();
         cfg.tz = server.arg("tz"); cfg.tz.trim(); if (!cfg.tz.length()) cfg.tz = "UTC0";
+        String lg = server.arg("lang"); lg.trim();
+        if (lg == "ru") cfg.lang = LANG_RU; else if (lg == "en") cfg.lang = LANG_EN;
         ntpDirty = true;
     }
     saveConfig();
@@ -1255,7 +1311,7 @@ void handleSave() {
 }
 
 void handleExport() {
-    String t = "# Waage settings export (passwords omitted)\n";
+    String t = "# Scale settings export (passwords omitted)\n";
     t += "host=" + cfg.host + "\n";
     for (int i = 0; i < MAX_WLAN; i++) if (cfg.wSsid[i].length()) t += "wlan" + String(i) + "_ssid=" + cfg.wSsid[i] + "\n";
     t += "mqtt_host=" + cfg.mqHost + "\nmqtt_port=" + String(cfg.mqPort) + "\nmqtt_user=" + cfg.mqUser + "\nmqtt_clientid=" + cfg.mqId + "\n";
@@ -1278,7 +1334,7 @@ void handleExport() {
 void handleImport() {
     NEED_SAME_ORIGIN()
     String body = server.arg("plain");
-    if (body.indexOf("Waage settings export") < 0) { server.send(200, "text/plain", "FAIL|Das ist keine Exportdatei der Waage."); return; }
+    if (body.indexOf("settings export") < 0) { server.send(200, "text/plain", String("FAIL|") + T("This is not a scale export file.", "Это не файл экспорта настроек весов.")); return; }
     int n = 0;
     bool hostChanged = false, wlanSeen = false;
     String newSsid[MAX_WLAN]; int nw = 0;
@@ -1354,7 +1410,7 @@ void handleImport() {
     mqttReconnect();
     ntpDirty = true;
     logLine("[CFG] Imported " + String(n) + " settings");
-    server.send(200, "text/plain", "OK|" + String(n) + " Werte importiert." + (hostChanged ? " Der Hostname gilt erst nach einem Neustart." : ""));
+    server.send(200, "text/plain", "OK|" + String(n) + T(" values imported.", " значений импортировано.") + (hostChanged ? T(" The hostname takes effect after restart.", " Имя хоста вступит в силу после перезапуска.") : ""));
 }
 
 // HTTP-API: MQTT-Broker und Port von aussen lesen und setzen, ohne das ganze Einstellungsformular zu senden.
@@ -1406,12 +1462,12 @@ void setupRoutes() {
     server.on("/api/status", HTTP_GET, handleStatusApi);
     server.on("/api/topbarStatus", HTTP_GET, handleStatusApi);
     server.on("/api/scan", HTTP_GET, handleScanApi);
-    server.on("/api/tare", HTTP_POST, []() { NEED_SAME_ORIGIN() doTare(); server.send(200, "text/plain", "OK|Tara gestartet"); });
+    server.on("/api/tare", HTTP_POST, []() { NEED_SAME_ORIGIN() doTare(); server.send(200, "text/plain", String("OK|") + T("Tare started", "Тарирование запущено")); });
     server.on("/api/calibrate", HTTP_POST, []() {
         NEED_SAME_ORIGIN()
         double w = parseNum(server.arg("w"), 0);
-        if (w <= 0) { server.send(200, "text/plain", "FAIL|Bitte ein Gewicht gr\xC3\xB6\xC3\x9F" "er 0 eingeben"); return; }
-        doCal(w); server.send(200, "text/plain", "OK|Kalibrierung gestartet");
+        if (w <= 0) { server.send(200, "text/plain", String("FAIL|") + T("Please enter a weight greater than 0", "Введите вес больше 0")); return; }
+        doCal(w); server.send(200, "text/plain", String("OK|") + T("Calibration started", "Калибровка запущена"));
     });
     server.on("/log", HTTP_GET, []() { server.sendHeader("Cache-Control", "no-store"); server.send(200, "text/plain; charset=utf-8", logBuf); });
     server.on("/export", HTTP_GET, handleExport);
@@ -1419,7 +1475,7 @@ void setupRoutes() {
     server.on("/factory", HTTP_POST, []() {
         NEED_SAME_ORIGIN()
         prefs.begin("waage", false); prefs.clear(); prefs.end();
-        server.send(200, "text/html", "<html><body style='background:#10151a;color:#e8edf2;font-family:sans-serif;text-align:center'><h2>Zur&uuml;ckgesetzt - Neustart ...</h2><script>setTimeout(function(){location.href='/';},6000)</script></body></html>");
+        server.send(200, "text/html", "<html><body style='background:#10151a;color:#e8edf2;font-family:sans-serif;text-align:center'><h2>" + String(T("Reset - restarting ...", "Сброс — перезапуск ...")) + "</h2><script>setTimeout(function(){location.href='/';},6000)</script></body></html>");
         restartAt = millis() + 800;
     });
     server.on("/favicon.ico", HTTP_GET, []() {
@@ -1506,7 +1562,7 @@ void setup() {
     esp_task_wdt_add(NULL);
 
     loadConfig();
-    logLine("[BOOT] Waage " + String(FW_VERSION) + " host " + cfg.host);
+    logLine("[BOOT] Scale " + String(FW_VERSION) + " host " + cfg.host);
     hxBegin();
 
     WiFi.persistent(false);
